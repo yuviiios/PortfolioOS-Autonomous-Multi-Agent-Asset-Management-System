@@ -1,0 +1,9 @@
+[
+  {"ticker": "BOND_A", "asset_class": "bond", "risk": 1},
+  {"ticker": "BOND_B", "asset_class": "bond", "risk": 2},
+  {"ticker": "GOLD_A", "asset_class": "gold", "risk": 2},
+  {"ticker": "EQ_A", "asset_class": "equity", "risk": 3},
+  {"ticker": "EQ_B", "asset_class": "equity", "risk": 4},
+  {"ticker": "EQ_C", "asset_class": "equity", "risk": 5}
+]
+
