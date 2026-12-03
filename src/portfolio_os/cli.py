@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -58,6 +59,11 @@ def main(argv: list[str] | None = None) -> int:
         generate_market(market_path, assets, args.days, args.seed)
     market = load_market(market_path, assets)
     report = simulate(assets, policies, market, args.output, args.seed, updates)
+    report["input_sha256"] = {"assets": hashlib.sha256(args.assets.read_bytes()).hexdigest(),
+                              "market": hashlib.sha256(market_path.read_bytes()).hexdigest(),
+                              "ips": hashlib.sha256(args.ips.read_bytes()).hexdigest() if args.ips else None,
+                              "policy_updates": hashlib.sha256(args.policy_updates.read_bytes()).hexdigest()
+                              if args.policy_updates else None}
     report["elapsed_seconds"] = round(time.perf_counter() - started, 3)
     (args.output / "summary.json").write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
     print(json.dumps({key: report[key] for key in
