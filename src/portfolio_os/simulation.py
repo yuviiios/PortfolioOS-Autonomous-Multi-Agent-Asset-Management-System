@@ -108,6 +108,7 @@ def simulate(assets: dict[str, Asset], policies: list[Policy],
         sequence = 0
         for index, (day, ticks) in enumerate(market):
             prices = {ticker: tick.price_cents for ticker, tick in ticks.items()}
+            remaining_volume = {ticker: tick.volume for ticker, tick in ticks.items()}
             for updated in (policy_updates or {}).get(day, []):
                 if updated.account_id not in accounts:
                     raise ValueError(f"policy update has unknown account: {updated.account_id}")
@@ -125,9 +126,14 @@ def simulate(assets: dict[str, Asset], policies: list[Policy],
                 account.max_drawdown_seen = min(account.max_drawdown_seen,
                                                 marked_nav / account.peak_nav_cents - 1)
                 for order in _orders(account, day, ticks, assets, index):
-                    decision = apply(account, order, ticks[order.ticker], prices, assets)
+                    market_tick = ticks[order.ticker]
+                    available_tick = Tick(day, order.ticker, market_tick.price_cents,
+                                          remaining_volume[order.ticker])
+                    decision = apply(account, order, available_tick, prices, assets)
                     allowed += decision.allowed
                     denied += not decision.allowed
+                    if decision.allowed:
+                        remaining_volume[order.ticker] -= abs(order.quantity)
                     sequence += 1
                     event = {"seq": sequence, "day": day.isoformat(), "account": account_id,
                              "policy_version": account.policy.version, "order_id": order.order_id,
