@@ -94,7 +94,9 @@ def apply(account: Account, order: Order, tick: Tick, prices: dict[str, int],
     account.filled_ids.add(order.order_id)
     account.turnover_cents += abs(order.quantity) * tick.price_cents
     account.fees_cents += decision.fee_cents + decision.slippage_cents
-    assert before - account.nav(prices) == decision.fee_cents + decision.slippage_cents
-    assert account.cash_cents >= 0 and all(q > 0 for q in account.holdings.values())
+    if before - account.nav(prices) != decision.fee_cents + decision.slippage_cents:
+        raise RuntimeError("ledger conservation invariant failed")
+    if account.cash_cents < 0 or any(q <= 0 for q in account.holdings.values()):
+        raise RuntimeError("nonnegative state invariant failed")
     return decision
 
