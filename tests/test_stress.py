@@ -89,6 +89,27 @@ class StressTests(unittest.TestCase):
             self.assertEqual(report["allowed_orders"], 0)
             self.assertEqual(report["account_summaries"]["conflict"]["cash_cents"], 1000000)
 
+    def test_shared_daily_volume_cannot_be_double_allocated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "market.csv"
+            generate_market(path, self.assets, 2, 7)
+            market = load_market(path, self.assets)
+            for _, ticks in market:
+                for ticker, tick in list(ticks.items()):
+                    ticks[ticker] = Tick(tick.day, ticker, tick.price_cents, 30)
+            report = simulate(self.assets, default_policies(50), market, root / "out")
+            self.assertGreater(report["denied_orders"], 0)
+            fills = {}
+            import json
+            for line in (root / "out/audit.jsonl").read_text(encoding="utf-8").splitlines():
+                event = json.loads(line)
+                if event.get("allowed"):
+                    key = event["day"], event["ticker"]
+                    fills[key] = fills.get(key, 0) + abs(event["quantity"])
+            self.assertGreater(len(fills), 0)
+            self.assertTrue(all(quantity <= 30 for quantity in fills.values()))
+
 
 if __name__ == "__main__":
     unittest.main()
