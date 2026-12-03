@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+from .domain import policy_from_dict
+from datetime import date
+from .ingest import generate_market, load_assets, load_market, load_policies
+from .simulation import simulate
+
+
+def default_policies(count: int) -> list:
+    policies = []
+    for i in range(count):
+        tier = i % 5 + 1
+        policies.append(policy_from_dict({
+            "account_id": f"client-{i + 1:03d}",
+            "initial_cash_cents": 1_000_000 + i * 10_000,
+            "allowed_classes": ["bond", "equity", "gold"],
+            "prohibited_tickers": ["EQ_B"] if i % 11 == 0 else [],
+            "max_ticker_weight": 0.30,
+            "max_class_weight": 0.65,
+            "max_risky_weight": 0.15 + tier * 0.10,
+            "max_risk_score": tier,
+            "max_drawdown": 0.10 + tier * 0.04,
+            "rebalance_days": 21,
+            "drift_trigger": 0.05,
+        }))
+    return policies
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Offline, deterministic portfolio simulation")
+    parser.add_argument("--assets", type=Path, default=Path("data/sample/assets.json"))
+    parser.add_argument("--market", type=Path)
+    parser.add_argument("--ips", type=Path)
+    parser.add_argument("--policy-updates", type=Path,
+                        help="JSON list of policy objects with effective_date and increasing version")
+    parser.add_argument("--output", type=Path, default=Path("artifacts"))
+    parser.add_argument("--accounts", type=int, default=50)
+    parser.add_argument("--days", type=int, default=504)
+    parser.add_argument("--seed", type=int, default=7)
+    args = parser.parse_args(argv)
+    if args.accounts < 1:
+        parser.error("--accounts must be positive")
+    started = time.perf_counter()
+    assets = load_assets(args.assets)
+    policies = load_policies(args.ips) if args.ips else default_policies(args.accounts)
+    updates = {}
+    if args.policy_updates:
+        for row in json.loads(args.policy_updates.read_text(encoding="utf-8")):
+            effective = date.fromisoformat(row["effective_date"])
+            updates.setdefault(effective, []).append(policy_from_dict(row))
+    market_path = args.market or args.output / "generated_market.csv"
+    if args.market is None:
+        generate_market(market_path, assets, args.days, args.seed)
+    market = load_market(market_path, assets)
+    report = simulate(assets, policies, market, args.output, args.seed, updates)
+    report["elapsed_seconds"] = round(time.perf_counter() - started, 3)
+    (args.output / "summary.json").write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+    print(json.dumps({key: report[key] for key in
+                      ("accounts", "days", "account_days", "allowed_orders", "denied_orders",
+                       "invariant_failures", "policy_exception_account_days",
+                       "elapsed_seconds", "audit_sha256")}, sort_keys=True))
+    return 2 if report["policy_exception_account_days"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
