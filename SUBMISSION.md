@@ -2,6 +2,7 @@
 
 **Candidate Name:** Yuvraj Tiwari  
 **Institution & Roll Identifier:** VIT Vellore | 23BCT0144  
+**Program:** Final-year Computer Science, specializing in Internet of Things  
 **GitHub Repository Link:** https://github.com/yuviiios/PortfolioOS-Autonomous-Multi-Agent-Asset-Management-System  
 **Target Commit Hash:** [Insert final tested SHA at freeze]
 
