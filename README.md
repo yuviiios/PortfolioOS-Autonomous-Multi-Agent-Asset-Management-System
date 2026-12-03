@@ -10,7 +10,7 @@ Requirements: Docker and Make. From the repository root:
 make run
 ```
 
-This builds the image and replays 50 accounts over 504 simulated trading days. It writes `artifacts/generated_market.csv`, `artifacts/audit.jsonl`, and `artifacts/summary.json`. The Docker base image is pinned by digest; the runtime uses only Python's standard library. The first Docker build may spend time pulling the image; the three-minute clean-room build requirement still needs verification on a Docker host.
+This builds the image and replays 50 accounts over 504 simulated trading days. It writes `artifacts/generated_market.csv`, `artifacts/audit.jsonl`, `artifacts/summary.json`, and `artifacts/compliance.json`. The summary includes SHA-256 input hashes and the audit hash for replay verification. The Docker base image is pinned by digest; the runtime uses only Python's standard library. The first Docker build may spend time pulling the image; the three-minute clean-room build requirement still needs verification on a Docker host.
 
 For a local Python 3.11 run without Docker:
 
