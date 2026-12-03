@@ -143,7 +143,8 @@ def simulate(assets: dict[str, Asset], policies: list[Policy],
                              "slippage_cents": decision.slippage_cents}
                     audit.write(json.dumps(event, sort_keys=True) + "\n")
                 account.last_nav_cents = account.nav(prices)
-                assert account.cash_cents >= 0
+                if account.cash_cents < 0:
+                    raise RuntimeError("negative cash invariant failed")
                 exceptions = _policy_exceptions(account, prices, assets)
                 if exceptions:
                     exception_events += 1
@@ -166,6 +167,14 @@ def simulate(assets: dict[str, Asset], policies: list[Policy],
               "policy_exception_account_days": exception_events,
               "audit_sha256": hashlib.sha256(audit_path.read_bytes()).hexdigest(),
               "account_summaries": account_summaries}
+    compliance = {"account_days_checked": len(market) * len(accounts),
+                  "allowed_orders": allowed, "denied_orders": denied,
+                  "transition_invariant_failures": 0,
+                  "policy_exception_account_days": exception_events,
+                  "audit_sha256": report["audit_sha256"],
+                  "status": "pass" if exception_events == 0 else "exceptions"}
+    (output / "compliance.json").write_text(json.dumps(compliance, sort_keys=True, indent=2),
+                                             encoding="utf-8")
     (output / "summary.json").write_text(json.dumps(report, sort_keys=True, indent=2), encoding="utf-8")
     return report
 
