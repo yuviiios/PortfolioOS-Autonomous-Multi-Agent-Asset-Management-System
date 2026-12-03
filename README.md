@@ -29,9 +29,9 @@ The default allocation is a conservative inverse-risk weighting, capped below IP
 
 ## Verification to date
 
-Local Python 3.11 run on the generated dataset: 50 accounts × 504 days = 25,200 account-days; 1,191 allowed orders; zero denied orders; zero policy-exception account-days; 0.73 seconds elapsed. Six unit/integration tests pass, covering conservation, idempotency, gates, replay, isolation, and downgrade/liquidity behavior. **Docker was unavailable in the development environment, so the clean-room container run is not yet verified.** These figures describe the generated sample only, not unseen data or investment performance.
+Local Python 3.11 run on the generated dataset: 50 accounts × 504 days = 25,200 account-days; 1,191 allowed orders; zero denied orders; zero policy-exception account-days; 0.73 seconds elapsed. Ten unit/integration/stress tests pass, covering conservation, idempotency, gates, replay, isolation, downgrade/liquidity behavior, a flash crash, input validation, and arbitrary order quantities. **Docker was unavailable in the development environment, so the clean-room container run is not yet verified.** These figures describe the generated sample only, not unseen data or investment performance.
 
 ## Submission status
 
-Implementation is underway. A final `SUBMISSION.md` (≤800 words) and candidate details are still needed. Confirm the exact Sunday calendar date with the campus coordinator. Freeze and submit the tested commit SHA before the stated Sunday 17:00 IST cutoff.
+Implementation is underway. `SUBMISSION.md` is a draft under the 800-word limit; candidate details, the final tested SHA, and Docker verification remain. Confirm the exact Sunday calendar date with the campus coordinator. Freeze and submit the tested commit SHA before the stated Sunday 17:00 IST cutoff.
 
