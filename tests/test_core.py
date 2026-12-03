@@ -66,6 +66,9 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(one["account_days"], 80)
             self.assertEqual(one["invariant_failures"], 0)
             self.assertEqual(one["policy_exception_account_days"], 0)
+            proof = json.loads((root / "one/compliance.json").read_text(encoding="utf-8"))
+            self.assertEqual(proof["status"], "pass")
+            self.assertEqual(proof["account_days_checked"], 80)
             only = simulate(self.assets, default_policies(1), market, root / "only", 11)
             self.assertEqual(one["account_summaries"]["client-001"],
                              only["account_summaries"]["client-001"])
