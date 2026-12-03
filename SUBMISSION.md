@@ -1,7 +1,7 @@
 # Problem 5 — Autonomous Portfolio Management System
 
-**Candidate Name:** [Full name required]  
-**Institution & Roll Identifier:** [College | Roll number required]  
+**Candidate Name:** Yuvraj Tiwari  
+**Institution & Roll Identifier:** VIT Vellore | 23BCT0144  
 **GitHub Repository Link:** https://github.com/yuviiios/PortfolioOS-Autonomous-Multi-Agent-Asset-Management-System  
 **Target Commit Hash:** [Insert final tested SHA at freeze]
 
