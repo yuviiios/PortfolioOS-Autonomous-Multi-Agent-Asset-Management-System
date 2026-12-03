@@ -11,7 +11,7 @@ Manage 50 isolated client portfolios across 504 simulated trading days, preventi
 
 ## 2. Solution Approach with Use Case
 
-A user supplies market CSV, asset metadata, and account IPS JSON, or runs the seeded default demo. The loader rejects malformed input. A deterministic allocation role proposes conservative inverse-risk target weights. A pure policy gate vetoes buys violating asset permission, risk tier, cash, liquidity, concentration, or drawdown limits. An execution role applies allowed fills with explicit fees/slippage to an account-owned ledger. The engine writes summary JSON and an append-only decision audit. A changed IPS takes effect on its dated version; unsuitable positions are sold when tradable, otherwise reported as unresolved exceptions. This favors defensible compliance over forced trading.
+A user supplies market CSV, asset metadata, and account IPS JSON, or runs the seeded default demo. The loader rejects malformed input. A deterministic allocation role proposes conservative inverse-risk target weights. A pure policy gate vetoes buys violating asset permission, risk tier, cash, liquidity, concentration, or drawdown limits. An execution role applies allowed fills with explicit fees/slippage to an account-owned ledger. Daily volume is shared across accounts and consumed in stable order. The engine writes summary JSON and an append-only decision audit. A changed IPS takes effect on its dated version; unsuitable positions are sold when tradable, otherwise reported as unresolved exceptions. This favors defensible compliance over forced trading.
 
 ## 3. User Interface Design
 
@@ -27,7 +27,7 @@ Allowed transitions preserve nonnegative cash/holdings and exact marked-NAV cons
 
 ## 6. Empirical Benchmarks & Performance Metrics
 
-On the generated sample (six assets, seed 7, Python 3.11.9, local Windows execution), the 50 × 504 replay completed in **0.73 seconds**, with 1,191 allowed orders, zero policy-exception account-days, and zero detected transition invariant failures. Ten automated tests pass. Per-account return, Sharpe, Sortino, maximum drawdown, 95% historical CVaR, fees, and turnover are in `summary.json`. This is a local runtime measurement; Docker build/run and out-of-sample performance remain to be measured. No investment-return superiority is claimed.
+On the generated sample (six assets, seed 7, Python 3.11.9, local Windows execution), the 50 × 504 replay completed in **0.34 seconds**, with 1,191 allowed orders, zero policy-exception account-days, and zero detected transition invariant failures. Eleven automated tests pass. Per-account return, Sharpe, Sortino, maximum drawdown, 95% historical CVaR, fees, and turnover are in `summary.json`. This is a local runtime measurement; Docker build/run and out-of-sample performance remain to be measured. No investment-return superiority is claimed.
 
 ## 7. Trade-Offs & Scalability Limits
 
