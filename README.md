@@ -23,13 +23,13 @@ Custom data: `--assets assets.json --market market.csv --ips policies.json --out
 
 ## Architecture
 
-The market generator/CSV loader validates data. A deterministic allocation role proposes trades. The policy gate checks asset permission, risk tier, cash, liquidity, concentration, and drawdown before the execution role can mutate an account ledger. Each account has isolated cash, holdings, filled order IDs, policy version, and metrics. The audit records every allowed/denied order and unresolved policy exception. No LLM call, remote API, or training is in the simulation loop.
+The market generator/CSV loader validates data. A deterministic allocation role proposes trades. The policy gate checks asset permission, risk tier, cash, liquidity, concentration, and drawdown before the execution role can mutate an account ledger. Daily volume is a shared budget across accounts, consumed in stable account-ID order. Each account has isolated cash, holdings, filled order IDs, policy version, and metrics. The audit records every allowed/denied order and unresolved policy exception. No LLM call, remote API, or training is in the simulation loop.
 
 The default allocation is a conservative inverse-risk weighting, capped below IPS limits. It is a baseline for system correctness, **not an optimized investment strategy or a claim of positive returns**. Current-day prices are observed before a static target order; no return signal accesses future prices. Orders fill at that day's observed price with deterministic fee and slippage. An untradable position after an IPS downgrade is flagged as a policy exception rather than falsely reported compliant.
 
 ## Verification to date
 
-Local Python 3.11 run on the generated dataset: 50 accounts × 504 days = 25,200 account-days; 1,191 allowed orders; zero denied orders; zero policy-exception account-days; 0.73 seconds elapsed. Ten unit/integration/stress tests pass, covering conservation, idempotency, gates, replay, isolation, downgrade/liquidity behavior, a flash crash, input validation, and arbitrary order quantities. **Docker was unavailable in the development environment, so the clean-room container run is not yet verified.** These figures describe the generated sample only, not unseen data or investment performance.
+Local Python 3.11 run on the generated dataset: 50 accounts × 504 days = 25,200 account-days; 1,191 allowed orders; zero denied orders; zero policy-exception account-days; 0.34 seconds elapsed. Eleven unit/integration/stress tests pass, covering conservation, idempotency, gates, replay, isolation, downgrade/liquidity behavior, a flash crash, input validation, arbitrary order quantities, and shared-volume accounting. **Docker was unavailable in the development environment, so the clean-room container run is not yet verified.** These figures describe the generated sample only, not unseen data or investment performance.
 
 ## Submission status
 
