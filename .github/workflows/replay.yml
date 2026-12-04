@@ -1,0 +1,36 @@
+name: Container replay
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Cold build and offline base replay
+        run: timeout 180s bash -c 'time make run'
+      - name: Offline stress replay
+        run: |
+          mkdir -p artifacts/stress
+          docker run --rm --network none -v "$PWD/artifacts/stress:/app/artifacts" portfolio-os:local --scenario stress
+      - name: Check coverage and policy results
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          for folder in (Path("artifacts"), Path("artifacts/stress")):
+              result = json.loads((folder / "summary.json").read_text())
+              assert (result["accounts"], result["days"], result["account_days"]) == (50, 504, 25_200)
+              assert result["allowed_orders"] > 0 and result["invariant_failures"] == 0
+              assert result["elapsed_seconds"] < 30
+              if folder.name == "artifacts":
+                  assert result["passive_exception_account_days"] == 0
+              else:
+                  assert result["denied_orders"] > 0
+          PY

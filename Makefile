@@ -1,8 +1,12 @@
-.PHONY: run test
-run:
+.PHONY: build run test benchmark
+build:
 	docker build -t portfolio-os:local .
-	docker run --rm -v "$(CURDIR)/artifacts:/app/artifacts" portfolio-os:local
+
+run: build
+	docker run --rm --network none -v "$(CURDIR)/artifacts:/app/artifacts" portfolio-os:local
 
 test:
-	PYTHONPATH=src python -m unittest discover -s tests -v
+	PYTHONPATH=src uv run --locked --no-install-project pytest -q
 
+benchmark: run
+	docker run --rm --network none -v "$(CURDIR)/artifacts/stress:/app/artifacts" portfolio-os:local --scenario stress

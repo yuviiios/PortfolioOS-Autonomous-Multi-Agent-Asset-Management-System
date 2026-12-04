@@ -10,6 +10,7 @@ from .domain import policy_from_dict
 from datetime import date
 from .ingest import generate_market, load_assets, load_market, load_policies
 from .simulation import simulate
+from .personas import demo_policies
 
 
 def default_policies(count: int) -> list:
@@ -34,7 +35,7 @@ def default_policies(count: int) -> list:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Offline, deterministic portfolio simulation")
-    parser.add_argument("--assets", type=Path, default=Path("data/sample/assets.json"))
+    parser.add_argument("--assets", type=Path, default=Path("data/sample/universe.json"))
     parser.add_argument("--market", type=Path)
     parser.add_argument("--ips", type=Path)
     parser.add_argument("--policy-updates", type=Path,
@@ -42,13 +43,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=Path("artifacts"))
     parser.add_argument("--accounts", type=int, default=50)
     parser.add_argument("--days", type=int, default=504)
-    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--scenario", choices=["base", "stress"], default="base")
+    parser.add_argument("--fail-on-passive-exceptions", action="store_true")
     args = parser.parse_args(argv)
     if args.accounts < 1:
         parser.error("--accounts must be positive")
     started = time.perf_counter()
     assets = load_assets(args.assets)
-    policies = load_policies(args.ips) if args.ips else default_policies(args.accounts)
+    policies = load_policies(args.ips) if args.ips else demo_policies(args.accounts, args.seed)
     updates = {}
     if args.policy_updates:
         for row in json.loads(args.policy_updates.read_text(encoding="utf-8")):
@@ -56,9 +59,14 @@ def main(argv: list[str] | None = None) -> int:
             updates.setdefault(effective, []).append(policy_from_dict(row))
     market_path = args.market or args.output / "generated_market.csv"
     if args.market is None:
-        generate_market(market_path, assets, args.days, args.seed)
+        generate_market(market_path, assets, args.days, args.seed, args.scenario)
     market = load_market(market_path, assets)
-    report = simulate(assets, policies, market, args.output, args.seed, updates)
+    timings = []
+    report = simulate(assets, policies, market, args.output, args.seed, updates,
+                      advanced=True, tick_timings=timings)
+    ordered = sorted(timings)
+    report["tick_latency_ms"] = {f"p{p}": round(1000 * ordered[(len(ordered) - 1) * p // 100], 3)
+                                 for p in (50, 95, 99)}
     report["input_sha256"] = {"assets": hashlib.sha256(args.assets.read_bytes()).hexdigest(),
                               "market": hashlib.sha256(market_path.read_bytes()).hexdigest(),
                               "ips": hashlib.sha256(args.ips.read_bytes()).hexdigest() if args.ips else None,
@@ -69,10 +77,10 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({key: report[key] for key in
                       ("accounts", "days", "account_days", "allowed_orders", "denied_orders",
                        "invariant_failures", "policy_exception_account_days",
-                       "elapsed_seconds", "audit_sha256")}, sort_keys=True))
-    return 2 if report["policy_exception_account_days"] else 0
+                       "passive_exception_account_days", "funding_deficit_account_days",
+                       "elapsed_seconds", "tick_latency_ms", "audit_sha256")}, sort_keys=True))
+    return 2 if args.fail_on_passive_exceptions and report["passive_exception_account_days"] else 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

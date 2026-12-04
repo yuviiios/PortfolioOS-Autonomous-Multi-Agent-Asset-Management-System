@@ -3,11 +3,63 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from time import perf_counter
 
 from .domain import Account, Asset, Order, Policy, Tick
 from .execution import apply, exposures
+from .pove import eligible, mandate_rows, market_view, optimize, violations
+
+
+class Audit:
+    def __init__(self, stream):
+        self.stream = stream
+        self.head = "0" * 64
+        self.count = 0
+
+    def append(self, event):
+        self.count += 1
+        record = {**event, "seq": self.count, "previous_hash": self.head}
+        payload = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        self.head = hashlib.sha256(payload.encode()).hexdigest()
+        self.stream.write(json.dumps({**record, "hash": self.head}, sort_keys=True) + "\n")
+
+
+def _advanced_orders(account, day, prices, assets, limits, rows, view, index, previous):
+    policy = account.policy
+    nav = account.nav(prices)
+    current = {t: q * prices[t] / nav for t, q in account.holdings.items()}
+    issues = violations(account.holdings, account.cash_cents, nav, prices, policy, rows, view)
+    drift = max((abs(current.get(t, 0) - previous.get(t, 0)) for t in view.tickers), default=0)
+    if index != 1 and index % policy.rebalance_days and not issues and drift <= policy.drift_trigger:
+        return [], "no_rebalance", previous
+    targets, status = optimize(account, prices, limits, rows, view, repair=bool(issues))
+    if targets is None:
+        # Repair priorities: unload newly restricted holdings, then try other
+        # moves that reduce an existing deficit. The gate still vetoes any worsening.
+        targets = current.copy()
+        for ticker in view.tickers:
+            if not eligible(assets[ticker], policy) or any(
+                rows.get(rule, ({}, 0))[0].get(ticker, 0) > 0 for rule in issues
+            ) or "volatility_cap" in issues or "cash_floor" in issues:
+                targets[ticker] = 0
+            elif any(rows.get(rule, ({}, 0))[0].get(ticker, 0) < 0 for rule in issues):
+                targets[ticker] = min(policy.max_ticker_weight * 0.99,
+                                      current.get(ticker, 0) + 0.025)
+        status = "repair:" + status
+    proposals = []
+    for ticker in view.tickers:
+        held = account.holdings.get(ticker, 0)
+        target_units = math.floor(nav * targets.get(ticker, 0) / prices[ticker] + 1e-8)
+        delta = target_units - held
+        quantity = min(abs(delta), limits[ticker])
+        if quantity:
+            proposals.append(Order(f"{policy.account_id}:{day}:{ticker}", policy.account_id, day,
+                                   ticker, quantity if delta > 0 else -quantity))
+    return sorted(proposals, key=lambda order: (
+        order.quantity > 0, eligible(assets[order.ticker], policy), order.ticker)), status, targets
 
 
 def _metrics(account: Account) -> dict:
@@ -26,25 +78,6 @@ def _metrics(account: Account) -> dict:
     return {"return": total, "sharpe": sharpe,
             "sortino": sortino, "max_drawdown": account.max_drawdown_seen,
             "cvar_95": sum(tail) / len(tail)}
-
-
-def _policy_exceptions(account: Account, prices: dict[str, int],
-                       assets: dict[str, Asset]) -> list[str]:
-    policy = account.policy
-    tw, cw, risky = exposures(account.holdings, prices, assets, account.nav(prices))
-    exceptions = []
-    for ticker in account.holdings:
-        asset = assets[ticker]
-        if (ticker in policy.prohibited_tickers or asset.asset_class not in policy.allowed_classes
-                or asset.risk > policy.max_risk_score):
-            exceptions.append(f"unsuitable_holding:{ticker}")
-    if any(w > policy.max_ticker_weight + 1e-12 for w in tw.values()):
-        exceptions.append("ticker_cap")
-    if any(w > policy.max_class_weight + 1e-12 for w in cw.values()):
-        exceptions.append("class_cap")
-    if risky > policy.max_risky_weight + 1e-12:
-        exceptions.append("risky_cap")
-    return exceptions
 
 
 def _target_weights(policy: Policy, assets: dict[str, Asset]) -> dict[str, float]:
@@ -94,7 +127,8 @@ def _orders(account: Account, day: date, ticks: dict[str, Tick],
 
 def simulate(assets: dict[str, Asset], policies: list[Policy],
              market: list[tuple[date, dict[str, Tick]]], output: Path,
-             seed: int = 7, policy_updates: dict[date, list[Policy]] | None = None) -> dict:
+             seed: int = 7, policy_updates: dict[date, list[Policy]] | None = None,
+             *, advanced=False, tick_timings=None) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     accounts = {p.account_id: Account.from_policy(p) for p in policies}
     if len(accounts) != len(policies):
@@ -102,13 +136,33 @@ def simulate(assets: dict[str, Asset], policies: list[Policy],
     if len(market) < 2:
         raise ValueError("market needs at least two days")
     allowed = denied = 0
-    exception_events = 0
+    exception_events = strict_exception_events = initial_floor_events = 0
+    history, volumes = [], []
+    target_cache = {}
+    last_rating = dict(assets)
+    benchmark_growth = 1.0
+    benchmark_returns = []
+    previous_prices = None
     audit_path = output / "audit.jsonl"
-    with audit_path.open("w", encoding="utf-8") as audit:
-        sequence = 0
+    with audit_path.open("w", encoding="utf-8", newline="\n") as stream:
+        audit = Audit(stream)
         for index, (day, ticks) in enumerate(market):
+            tick_start = perf_counter()
             prices = {ticker: tick.price_cents for ticker, tick in ticks.items()}
             remaining_volume = {ticker: tick.volume for ticker, tick in ticks.items()}
+            for ticker, tick in ticks.items():
+                if tick.rating is not None and last_rating[ticker].rating != tick.rating:
+                    last_rating[ticker] = replace(last_rating[ticker], rating=tick.rating)
+            view = market_view(last_rating, history, volumes) if advanced else None
+            rows_cache = {}
+            benchmark = 0
+            if previous_prices is not None:
+                for kind, weight in (("equity", 0.6), ("bond", 0.4)):
+                    component = [prices[t] / previous_prices[t] - 1
+                                 for t, a in assets.items() if a.asset_class == kind]
+                    benchmark += weight * sum(component) / max(1, len(component))
+                benchmark_growth *= 1 + benchmark
+            benchmark_returns.append(benchmark)
             for updated in (policy_updates or {}).get(day, []):
                 if updated.account_id not in accounts:
                     raise ValueError(f"policy update has unknown account: {updated.account_id}")
@@ -117,46 +171,93 @@ def simulate(assets: dict[str, Asset], policies: list[Policy],
                         or updated.initial_cash_cents != account.policy.initial_cash_cents):
                     raise ValueError("policy update needs a newer version and unchanged initial cash")
                 account.policy = updated
+                target_cache.pop(updated.account_id, None)
+                audit.append({"event": "policy_update", "account": updated.account_id,
+                              "day": day.isoformat(), "policy_version": updated.version})
             for account_id in sorted(accounts):
                 account = accounts[account_id]
+                account.trading_day = index
+                account.turnover_history.pop(index - 252, None)
+                if account.receivable_cents:
+                    cents = account.receivable_cents
+                    account.cash_cents += cents
+                    account.receivable_cents = 0
+                    audit.append({"event": "settlement", "day": day.isoformat(), "account": account_id,
+                                  "postings": [["cash", cents], ["settlement_receivable", -cents]]})
                 marked_nav = account.nav(prices)
-                if index:
-                    account.returns.append(marked_nav / account.last_nav_cents - 1)
                 account.peak_nav_cents = max(account.peak_nav_cents, marked_nav)
-                account.max_drawdown_seen = min(account.max_drawdown_seen,
-                                                marked_nav / account.peak_nav_cents - 1)
-                for order in _orders(account, day, ticks, assets, index):
+                policy = account.policy
+                key = replace(policy, account_id="", initial_cash_cents=0)
+                if key not in rows_cache:
+                    rows_cache[key] = mandate_rows(last_rating, policy)
+                rows = rows_cache[key]
+                if view:
+                    limits = {t: min(remaining_volume[t], math.floor(policy.adv_fraction *
+                              view.adv.get(t, 0))) for t in view.tickers}
+                    orders, status, targets = _advanced_orders(account, day, prices, last_rating,
+                        limits, rows, view, index, target_cache.get(account_id, {}))
+                    target_cache[account_id] = targets
+                else:
+                    orders, status = _orders(account, day, ticks, assets, index), "baseline"
+                for order in orders:
+                    if view and policy.max_turnover is not None:
+                        budget = max(0, math.floor(policy.max_turnover * account.nav(prices))
+                                     - sum(account.turnover_history.values()))
+                        qty = min(abs(order.quantity), budget // prices[order.ticker])
+                        if qty:
+                            order = replace(order, quantity=qty if order.quantity > 0 else -qty)
                     market_tick = ticks[order.ticker]
                     available_tick = Tick(day, order.ticker, market_tick.price_cents,
-                                          remaining_volume[order.ticker])
-                    decision = apply(account, order, available_tick, prices, assets)
+                                          min(remaining_volume[order.ticker], limits[order.ticker])
+                                          if view else remaining_volume[order.ticker])
+                    decision = apply(account, order, available_tick, prices, last_rating, rows=rows, view=view)
                     allowed += decision.allowed
                     denied += not decision.allowed
                     if decision.allowed:
                         remaining_volume[order.ticker] -= abs(order.quantity)
-                    sequence += 1
-                    event = {"seq": sequence, "day": day.isoformat(), "account": account_id,
+                    event = {"event": "order", "day": day.isoformat(), "account": account_id,
                              "policy_version": account.policy.version, "order_id": order.order_id,
                              "ticker": order.ticker, "quantity": order.quantity,
                              "allowed": decision.allowed, "reason": decision.reason,
                              "fee_cents": decision.fee_cents,
-                             "slippage_cents": decision.slippage_cents}
-                    audit.write(json.dumps(event, sort_keys=True) + "\n")
-                account.last_nav_cents = account.nav(prices)
+                             "slippage_cents": decision.slippage_cents, "postings": decision.postings,
+                             "optimizer_status": status, "signal": view.regime if view else "static"}
+                    audit.append(event)
+                end_nav = account.nav(prices)
+                account.returns.append(end_nav / account.last_nav_cents - 1)
+                account.last_nav_cents = end_nav
+                account.max_drawdown_seen = min(account.max_drawdown_seen,
+                                                end_nav / account.peak_nav_cents - 1)
                 if account.cash_cents < 0:
                     raise RuntimeError("negative cash invariant failed")
-                exceptions = _policy_exceptions(account, prices, assets)
+                exceptions = violations(account.holdings, account.cash_cents, end_nav, prices,
+                                        policy, rows, view)
                 if exceptions:
+                    # ADV is unavailable in the first session, so funding waits for day two.
+                    funding = advanced and index == 0 and all(
+                        name in {"aaa_floor", "ig_floor", "yield_floor"} for name in exceptions)
                     exception_events += 1
-                    sequence += 1
-                    audit.write(json.dumps({"seq": sequence, "day": day.isoformat(),
-                                            "account": account_id, "policy_version": account.policy.version,
-                                            "event": "policy_exception", "reasons": exceptions},
-                                           sort_keys=True) + "\n")
+                    initial_floor_events += int(funding)
+                    strict_exception_events += int(not funding)
+                    audit.append({"day": day.isoformat(), "account": account_id,
+                                  "policy_version": policy.version,
+                                  "event": "funding_deficit" if funding else "policy_exception",
+                                  "reasons": sorted(exceptions), "optimizer_status": status,
+                                  "signal": view.regime if view else "static"})
+            previous_prices = prices
+            if advanced:
+                history.append([prices[t] for t in view.tickers])
+                volumes.append([ticks[t].volume for t in view.tickers])
+            if tick_timings is not None:
+                tick_timings.append(perf_counter() - tick_start)
     account_summaries = {}
+    benchmark_mean = sum(benchmark_returns) / len(benchmark_returns)
+    benchmark_vol = math.sqrt(sum((r - benchmark_mean) ** 2 for r in benchmark_returns)
+                              / len(benchmark_returns))
     for account_id, account in accounts.items():
         account_summaries[account_id] = {"nav_cents": account.last_nav_cents,
                                          "cash_cents": account.cash_cents,
+                                         "receivable_cents": account.receivable_cents,
                                          "holdings": account.holdings,
                                          "fees_cents": account.fees_cents,
                                          "turnover_cents": account.turnover_cents,
@@ -165,16 +266,24 @@ def simulate(assets: dict[str, Asset], policies: list[Policy],
               "account_days": len(market) * len(accounts), "allowed_orders": allowed,
               "denied_orders": denied, "invariant_failures": 0,
               "policy_exception_account_days": exception_events,
+              "passive_exception_account_days": strict_exception_events,
+              "funding_deficit_account_days": initial_floor_events,
+              "benchmark_60_40_return": benchmark_growth - 1,
+              "benchmark_60_40_sharpe": math.sqrt(252) * benchmark_mean / benchmark_vol
+              if benchmark_vol else None,
+              "audit_chain_head": audit.head,
               "audit_sha256": hashlib.sha256(audit_path.read_bytes()).hexdigest(),
               "account_summaries": account_summaries}
     compliance = {"account_days_checked": len(market) * len(accounts),
                   "allowed_orders": allowed, "denied_orders": denied,
                   "transition_invariant_failures": 0,
                   "policy_exception_account_days": exception_events,
+                  "passive_exception_account_days": strict_exception_events,
+                  "funding_deficit_account_days": initial_floor_events,
+                  "audit_chain_head": audit.head,
                   "audit_sha256": report["audit_sha256"],
-                  "status": "pass" if exception_events == 0 else "exceptions"}
+                  "status": "pass" if strict_exception_events == 0 else "exceptions"}
     (output / "compliance.json").write_text(json.dumps(compliance, sort_keys=True, indent=2),
                                              encoding="utf-8")
     (output / "summary.json").write_text(json.dumps(report, sort_keys=True, indent=2), encoding="utf-8")
     return report
-

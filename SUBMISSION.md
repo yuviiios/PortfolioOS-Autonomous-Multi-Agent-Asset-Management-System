@@ -4,37 +4,37 @@
 **Institution & Roll Identifier:** VIT Vellore | 23BCT0144  
 **Program:** Final-year Computer Science, specializing in Internet of Things  
 **GitHub Repository Link:** https://github.com/yuviiios/PortfolioOS-Autonomous-Multi-Agent-Asset-Management-System  
-**Target Commit Hash:** [Insert final tested SHA at freeze]
+**Target Commit Hash:** [Insert tested SHA at freeze]
 
 ## 1. Problem Definition
 
-Manage 50 isolated client portfolios across 504 simulated trading days, preventing unsuitable trades and recording any policy exceptions caused by market moves or untradable holdings.
+Manage 50 portfolios over 504 sessions. Prevent trades that introduce or worsen mandate breaches, and report passive violations caused by market changes, downgrades, or policies.
 
 ## 2. Solution Approach with Use Case
 
-A user supplies market CSV, asset metadata, and account IPS JSON, or runs the seeded default demo. The loader rejects malformed input. A deterministic allocation role proposes conservative inverse-risk target weights. A pure policy gate vetoes buys violating asset permission, risk tier, cash, liquidity, concentration, or drawdown limits. An execution role applies allowed fills with explicit fees/slippage to an account-owned ledger. Daily volume is shared across accounts and consumed in stable order. The engine writes summary JSON and an append-only decision audit. A changed IPS takes effect on its dated version; unsuitable positions are sold when tradable, otherwise reported as unresolved exceptions. This favors defensible compliance over forced trading.
+The default simulation generates 25 assets and 50 distinct accounts split across retiree, income, balanced, growth, and ESG mandates. Alternatively, supply market CSVs, asset metadata, and versioned investment policies. Every session settles prior sales, evaluates exposure, and proposes a rebalance on schedule, target drift, or mandate breach. Orders pass a separate gate before execution.
 
 ## 3. User Interface Design
 
-The command-line interface accepts `--assets`, `--market`, `--ips`, `--policy-updates`, `--seed`, and `--output`. `make run` is the Docker entry point; JSON output is machine-readable. No browser UI is needed for automated evaluation.
+Run `make run` for the base replay or `make benchmark` for base and stress. JSON reports expose policy exceptions, trade decisions, and per-account performance. The CLI can return a failure when passive exceptions remain.
 
 ## 4. System Architecture & Technical Approach
 
-The single-process, date-ordered event loop uses read-only shared market ticks and isolated account state. Cash/price are integer cents; holdings are integer units. For a proposed order, the gate constructs the post-trade state, checks IPS caps using post-fee NAV, then the executor mutates the ledger once. Per-account filled IDs make replay idempotent. Static inverse-risk targets are an intentionally simple baseline; no LLM or remote API participates in trading. Deterministic data generation and sorted iteration make the audit reproducible.
+The market agent estimates annualized covariance from lagged log returns with diagonal shrinkage. Its expected returns combine supplied carry, momentum, and short-term reversal. The allocation agent solves a long-only mean-variance problem using Clarabel, with a turnover penalty, linear cash and exposure limits, and a second-order volatility cone. Infeasible problems trigger a repair pass that prioritizes restricted holdings and tries bounded orders under the same gate. The execution agent writes balanced integer-cent fill and settlement postings to a hash-chained journal.
 
 ## 5. Invariants, Concurrency & Edge Conditions
 
-Allowed transitions preserve nonnegative cash/holdings and exact marked-NAV conservation after fees and slippage. Buys obey prohibited-asset, risk-tier, ticker/class/risky-weight, liquidity, and drawdown gates. Duplicate orders cannot fill twice, and account state is never shared. Tests cover a 35% equity crash, zero-volume tick, invalid/duplicate prices, conflicting IPS, and an IPS downgrade. An untradable newly prohibited holding is **reported**, not falsely counted as compliant.
+Settled cash cannot go negative or reuse pending proceeds. Filled order IDs are unique per account. Journal postings balance exactly, including fees and volume-dependent slippage. The gate checks changes in issuer, asset class, concentration, rating, ESG, yield, cash, and volatility bounds on actual rounded quantities. It also checks available volume and trailing turnover. Shared daily liquidity is consumed in stable account order. Stress cases combine a three-day equity selloff, reduced liquidity, and a BBB downgrade. A resulting position that cannot immediately be sold remains visible as a passive exception.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 
-On the generated sample (six assets, seed 7, Python 3.11.9, local Windows execution), the 50 × 504 replay completed in **0.34 seconds**, with 1,191 allowed orders, zero policy-exception account-days, and zero detected transition invariant failures. Eleven automated tests pass. Per-account return, Sharpe, Sortino, maximum drawdown, 95% historical CVaR, fees, and turnover are in `summary.json`. This is a local runtime measurement; Docker build/run and out-of-sample performance remain to be measured. No investment-return superiority is claimed.
+With seed 42 on Windows Python 3.11, base and stress each covered 25,200 account-days in 3.87 and 4.81 seconds respectively. Base tick latency was 4.70/9.80/94.89 ms at p50/p95/p99. Both runs completed without detected trade or ledger invariant failures. The base run had zero post-funding passive exception days and stress had one. Both reported 35 initial funding deficits while prior-day ADV was unavailable. Returns, Sharpe, Sortino, drawdown, CVaR, and a daily 60/40 equity/bond reference are recorded in the summary.
 
 ## 7. Trade-Offs & Scalability Limits
 
-Sequential accounts simplify determinism and auditability but cost CPU at 500+ accounts. Shared daily features, incremental rolling metrics, then account-keyed workers would address that bottleneck while preserving ordered per-account transitions. JSONL is transparent but will become I/O-heavy at intraday scale; partitioned event storage is a later migration. Whole-unit execution leaves residual cash and can deny an order after fees; that is preferable to violating a cash constraint.
+The most expensive sessions rebalance multiple accounts simultaneously. At 500 accounts, cache constraint matrices by mandate and parallelize proposals against a shared market snapshot. Commit fills in a stable order against the shared liquidity budget, or partition liquidity deterministically before execution. Whole-share orders, unsettled sales, and fees mean a continuous solver target may take multiple sessions to reach.
 
 ## 8. AI Assistance Audit Log
 
-OpenAI Codex assisted with architecture, code, and tests. An initial generated maximum-drawdown metric incorrectly used the minimum single-day return rather than peak-to-trough NAV loss. I corrected it by tracking each account's running peak NAV and worst peak-to-trough decline, and added tests around stress scenarios. All AI-produced changes were reviewed through local test and replay runs.
+OpenAI Codex aided implementation and testing. The generated replay initially skipped the first tradable session for accounts whose zero weights matched the empty target. A prefix replay test exposed the empty journal. The fix explicitly schedules the first session with lagged volume, and the test verifies that later inputs cannot alter earlier audit records.
 

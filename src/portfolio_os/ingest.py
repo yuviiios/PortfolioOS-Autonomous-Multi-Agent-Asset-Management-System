@@ -19,7 +19,13 @@ def load_assets(path: Path) -> dict[str, Asset]:
         risk = int(row["risk"])
         if not 1 <= risk <= 5:
             raise ValueError("asset risk must be 1..5")
-        assets[ticker] = Asset(ticker, str(row["asset_class"]), risk)
+        item = Asset(ticker, str(row["asset_class"]), risk, str(row.get("issuer", ticker)),
+                     int(row.get("rating", 0)), float(row.get("yield_rate", 0)),
+                     int(row.get("esg", 100)), str(row.get("sector", "")), row.get("illiquid", False))
+        if (not item.asset_class or not 0 <= item.rating <= 5 or not 0 <= item.yield_rate <= 1
+                or not 0 <= item.esg <= 100 or type(item.illiquid) is not bool):
+            raise ValueError(f"invalid asset metadata: {ticker}")
+        assets[ticker] = item
     if not assets:
         raise ValueError("no assets")
     return assets
@@ -50,7 +56,10 @@ def load_market(path: Path, assets: dict[str, Asset]) -> list[tuple[date, dict[s
             ticks = by_day.setdefault(day, {})
             if ticker in ticks:
                 raise ValueError(f"duplicate market tick: {day} {ticker}")
-            ticks[ticker] = Tick(day, ticker, price, volume)
+            rating = int(row["rating"]) if row.get("rating") else None
+            if rating is not None and not 0 <= rating <= 5:
+                raise ValueError("invalid tick credit rating")
+            ticks[ticker] = Tick(day, ticker, price, volume, rating)
     if not by_day:
         raise ValueError("empty market")
     for day, ticks in by_day.items():
@@ -59,7 +68,8 @@ def load_market(path: Path, assets: dict[str, Asset]) -> list[tuple[date, dict[s
     return sorted(by_day.items())
 
 
-def generate_market(path: Path, assets: dict[str, Asset], days: int, seed: int) -> None:
+def generate_market(path: Path, assets: dict[str, Asset], days: int, seed: int,
+                    scenario: str = "legacy") -> None:
     if days < 2:
         raise ValueError("days must be at least 2")
     rng = Random(seed)
@@ -68,15 +78,27 @@ def generate_market(path: Path, assets: dict[str, Asset], days: int, seed: int) 
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
-        writer.writerow(("date", "ticker", "price_cents", "volume"))
-        for _ in range(days):
+        enhanced = scenario != "legacy"
+        writer.writerow(("date", "ticker", "price_cents", "volume", "rating") if enhanced
+                        else ("date", "ticker", "price_cents", "volume"))
+        downgrade = next((t for t in sorted(assets) if assets[t].rating == 2), "")
+        for index in range(days):
             while current.weekday() >= 5:
                 current += timedelta(days=1)
-            common = rng.gauss(0, 0.004)
+            regime = min(3, index * 4 // days)
+            common = rng.gauss(0, (0.002, 0.004, 0.006, 0.003)[regime] if enhanced else 0.004)
             for ticker in sorted(assets):
                 asset = assets[ticker]
                 shock = common * asset.risk / 3 + rng.gauss(0, 0.002 * asset.risk)
+                if enhanced:
+                    shock += (0.00025, -0.00015, -0.00025, 0.00030)[regime] * asset.risk
+                    if scenario == "stress" and days // 2 <= index < days // 2 + 3:
+                        shock += -0.0914 if asset.asset_class == "equity" else -0.012
                 prices[ticker] = max(1, round(prices[ticker] * (1 + shock)))
-                writer.writerow((current.isoformat(), ticker, prices[ticker], 100_000))
+                volume = 20_000 if scenario == "stress" and regime == 2 else 100_000
+                row = (current.isoformat(), ticker, prices[ticker], volume)
+                if enhanced:
+                    rating = 1 if scenario == "stress" and ticker == downgrade and index >= days // 2 else asset.rating
+                    row += (rating,)
+                writer.writerow(row)
             current += timedelta(days=1)
-
