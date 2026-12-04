@@ -3,6 +3,7 @@ build:
 	docker build -t portfolio-os:local .
 
 run: build
+	mkdir -p artifacts
 	docker run --rm --network none -v "$(CURDIR)/artifacts:/app/artifacts" portfolio-os:local
 
 test:
