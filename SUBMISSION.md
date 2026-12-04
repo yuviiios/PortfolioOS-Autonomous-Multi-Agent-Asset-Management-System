@@ -4,31 +4,31 @@
 **Institution & Roll Identifier:** VIT Vellore | 23BCT0144  
 **Program:** Final-year Computer Science, specializing in Internet of Things  
 **GitHub Repository Link:** https://github.com/yuviiios/PortfolioOS-Autonomous-Multi-Agent-Asset-Management-System  
-**Target Commit Hash:** `0c377c78d3b4912accc1095f59aca71775558dc4` (verified implementation). The coordinator submission identifies the final snapshot containing this report.
+**Target Commit Hash:** `ce4124d8104d68228db832d6c866d34f63734faa` (verified implementation). The coordinator submission identifies the final snapshot containing this report.
 
 ## 1. Problem Definition
 
-Manage 50 portfolios over 504 sessions. Prevent trades that introduce or worsen mandate breaches, and report passive violations caused by market changes, downgrades, or policies.
+Manage 50 portfolios over 504 sessions. Prevent unsuitable trades, resolve passive breaches when permitted by liquidity and mandate constraints, and fail strict verification if any end-of-session exception remains.
 
 ## 2. Solution Approach with Use Case
 
-The default simulation generates 25 assets and 50 distinct accounts split across retiree, income, balanced, growth, and ESG mandates. Alternatively, supply market CSVs, asset metadata, and versioned investment policies. Every session settles prior sales, evaluates exposure, and proposes a rebalance on schedule, target drift, or mandate breach. Orders pass a separate gate before execution.
+The default simulation generates 25 assets and 50 distinct accounts split across retiree, income, balanced, growth, and ESG mandates. Alternatively, supply market CSVs, asset metadata, and versioned investment policies. Accounts fund from the first executable quote, sized by the mandate's participation rate. Later orders use lagged ADV. Each session settles prior sales, evaluates exposure, and proposes rebalancing on schedule, drift, or violation. Orders pass a separate gate.
 
 ## 3. User Interface Design
 
-Run `make run` for the base replay or `make benchmark` for base and stress. JSON reports expose policy exceptions, trade decisions, and per-account performance. The CLI can return a failure when passive exceptions remain.
+Run `make run` for base or `make benchmark` for base and stress. Both use strict compliance, which returns exit code 2 on any unresolved end-of-session policy exception and still writes the reports.
 
 ## 4. System Architecture & Technical Approach
 
-The market agent estimates annualized covariance from lagged log returns with diagonal shrinkage. Its expected returns combine supplied carry, momentum, and short-term reversal. The allocation agent solves a long-only mean-variance problem using Clarabel, with a turnover penalty, linear cash and exposure limits, and a second-order volatility cone. Infeasible problems trigger a repair pass that prioritizes restricted holdings and tries bounded orders under the same gate. The execution agent writes balanced integer-cent fill and settlement postings to a hash-chained journal.
+The market agent estimates annualized covariance from lagged log returns with diagonal shrinkage. Expected returns combine supplied carry, momentum, and short-term reversal. Clarabel solves a long-only mean-variance problem with turnover costs, linear exposure and cash limits, and a volatility cone. For rating-sensitive mandates, discretionary plans reserve enough turnover to exit one eligible bond issuer at a 10% stressed NAV haircut. Repairs prioritize restricted holdings. If rounded fills leave an allocation floor unmet, a separate whole-unit purchase must fit remaining liquidity, cash, turnover, and policy limits. The execution agent writes balanced integer-cent postings to a hash-chained journal.
 
 ## 5. Invariants, Concurrency & Edge Conditions
 
-Settled cash cannot go negative or reuse pending proceeds. Filled order IDs are unique per account. Journal postings balance exactly, including fees and volume-dependent slippage. The gate checks changes in issuer, asset class, concentration, rating, ESG, yield, cash, and volatility bounds on actual rounded quantities. It also checks available volume and trailing turnover. Shared daily liquidity is consumed in stable account order. Stress cases combine a three-day equity selloff, reduced liquidity, and a BBB downgrade. A resulting position that cannot immediately be sold remains visible as a passive exception.
+Settled cash cannot go negative or reuse pending proceeds. Filled order IDs are unique per account. Postings balance exactly, including fees and slippage. The gate checks effects on issuer, class, rating, ESG, yield, cash, and volatility bounds. It debits shared liquidity in stable account order. Stress combines a three-day equity selloff, reduced liquidity, and a BBB downgrade. A zero-volume regression verifies that an impossible liquidation stays visible as a passive exception.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 
-On GitHub Actions Ubuntu with the pinned Python 3.11 container, the cold build and base replay took 33.7 seconds. With seed 42 and container networking disabled, base and stress each covered 25,200 account-days in 6.12 and 6.59 seconds respectively. Base tick latency was 7.46/15.81/149.97 ms at p50/p95/p99. The gate vetoed 122 base orders and 661 stress orders. Neither run detected a trade or ledger invariant failure. The base run recorded zero post-funding passive exceptions. The stress run recorded one account-day with a restricted holding after a downgrade. Each run separately recorded 35 first-day funding deficits while prior-session ADV was unavailable. The summary records returns, Sharpe, Sortino, drawdown, CVaR, and a daily rebalanced 60/40 equity/bond reference.
+On Docker Desktop Linux/amd64 with pinned Python 3.11, a no-cache build plus base replay took 25.1 seconds. With container networking disabled and seed 42, base and stress each covered 25,200 account-days in 4.14 and 4.32 seconds. Base tick latency was 4.29/9.46/114.85 ms at p50/p95/p99. The gate vetoed 193 base and 626 stress orders. Both reported zero end-of-session policy exceptions and transition invariant failures. Native Python replays of both scenarios at seeds 7 and 73 also passed strict compliance. The summary reports return, Sharpe, Sortino, drawdown, CVaR, and a daily rebalanced 60/40 reference.
 
 ## 7. Trade-Offs & Scalability Limits
 
@@ -36,5 +36,5 @@ The most expensive sessions rebalance multiple accounts simultaneously. At 500 a
 
 ## 8. AI Assistance Audit Log
 
-OpenAI Codex aided implementation and testing. The generated replay initially skipped the first tradable session for accounts whose zero weights matched the empty target. A prefix replay test exposed the empty journal. The fix explicitly schedules the first session with lagged volume, and the test verifies that later inputs cannot alter earlier audit records.
+OpenAI Codex aided implementation and testing. The initial code waited for lagged volume before opening account positions, creating 35 first-day mandate deficits. The fix uses executable opening volume under the existing participation limit. A separate replay exposed a fractional repair rounded down to zero units. A regression now verifies that the whole-unit follow-up fixes the deficit through the normal trade gate.
 
