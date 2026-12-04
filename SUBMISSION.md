@@ -4,7 +4,7 @@
 **Institution & Roll Identifier:** VIT Vellore | 23BCT0144  
 **Program:** Final-year Computer Science, specializing in Internet of Things  
 **GitHub Repository Link:** https://github.com/yuviiios/PortfolioOS-Autonomous-Multi-Agent-Asset-Management-System  
-**Target Commit Hash:** [Insert tested SHA at freeze]
+**Target Commit Hash:** `0c377c78d3b4912accc1095f59aca71775558dc4` (verified implementation). The coordinator submission identifies the final snapshot containing this report.
 
 ## 1. Problem Definition
 
@@ -28,7 +28,7 @@ Settled cash cannot go negative or reuse pending proceeds. Filled order IDs are 
 
 ## 6. Empirical Benchmarks & Performance Metrics
 
-With seed 42 on Windows Python 3.11, base and stress each covered 25,200 account-days in 3.87 and 4.81 seconds respectively. Base tick latency was 4.70/9.80/94.89 ms at p50/p95/p99. Both runs completed without detected trade or ledger invariant failures. The base run had zero post-funding passive exception days and stress had one. Both reported 35 initial funding deficits while prior-day ADV was unavailable. Returns, Sharpe, Sortino, drawdown, CVaR, and a daily 60/40 equity/bond reference are recorded in the summary.
+On GitHub Actions Ubuntu with the pinned Python 3.11 container, the cold build and base replay took 33.7 seconds. With seed 42 and container networking disabled, base and stress each covered 25,200 account-days in 6.12 and 6.59 seconds respectively. Base tick latency was 7.46/15.81/149.97 ms at p50/p95/p99. The gate vetoed 122 base orders and 661 stress orders. Neither run detected a trade or ledger invariant failure. The base run recorded zero post-funding passive exceptions. The stress run recorded one account-day with a restricted holding after a downgrade. Each run separately recorded 35 first-day funding deficits while prior-session ADV was unavailable. The summary records returns, Sharpe, Sortino, drawdown, CVaR, and a daily rebalanced 60/40 equity/bond reference.
 
 ## 7. Trade-Offs & Scalability Limits
 
