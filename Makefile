@@ -4,10 +4,11 @@ build:
 
 run: build
 	mkdir -p artifacts
-	docker run --rm --network none -v "$(CURDIR)/artifacts:/app/artifacts" portfolio-os:local
+	docker run --rm --network none -v "$(CURDIR)/artifacts:/app/artifacts" portfolio-os:local --strict-compliance
 
 test:
 	PYTHONPATH=src uv run --locked --no-install-project pytest -q
 
 benchmark: run
-	docker run --rm --network none -v "$(CURDIR)/artifacts/stress:/app/artifacts" portfolio-os:local --scenario stress
+	mkdir -p artifacts/stress
+	docker run --rm --network none -v "$(CURDIR)/artifacts/stress:/app/artifacts" portfolio-os:local --scenario stress --strict-compliance

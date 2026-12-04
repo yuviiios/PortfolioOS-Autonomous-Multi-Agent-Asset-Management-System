@@ -89,7 +89,17 @@ def violations(holdings, cash, nav, prices, policy, rows, view=None):
     return {label: value for label, value in excess.items() if value > 1e-10}
 
 
-def optimize(account, prices, limits, rows, view, repair=False):
+def rating_exit_groups(assets, policy):
+    """Eligible issuers whose bonds could become restricted after a downgrade."""
+    groups = {}
+    if policy.min_rating:
+        for ticker, asset in assets.items():
+            if asset.asset_class == "bond" and eligible(asset, policy):
+                groups.setdefault(asset.issuer or ticker, []).append(ticker)
+    return groups.values()
+
+
+def optimize(account, prices, limits, rows, view, repair=False, exit_groups=()):
     """Solve mean-variance with an auxiliary absolute-turnover vector."""
     tickers = view.tickers
     n = len(tickers)
@@ -119,7 +129,17 @@ def optimize(account, prices, limits, rows, view, repair=False):
     if policy.max_turnover is not None:
         blocks.append(np.hstack((np.zeros((1, n)), ones)))
         budget = policy.max_turnover * (1 if repair else 0.8)
-        rhs.append(max(0, budget - sum(account.turnover_history.values()) / nav))
+        spent = sum(account.turnover_history.values()) / nav
+        rhs.append(max(0, budget - spent))
+        if not repair:
+            # Reserve capacity to exit any one downgrade-sensitive issuer.
+            # Budget against a lower NAV because the cap shrinks in a drawdown.
+            stressed_budget = policy.max_turnover * 0.90 - spent
+            for group in exit_groups:
+                if stressed_budget <= 0:
+                    return None, "turnover_reserve"
+                blocks.append(np.array([[int(t in group) for t in tickers] + [1] * n]))
+                rhs.append(stressed_budget)
     cones = [clarabel.NonnegativeConeT(len(rhs))]
     if policy.max_volatility < 1:
         blocks += [np.zeros((1, 2 * n)), np.hstack((-view.factor.T, zero))]

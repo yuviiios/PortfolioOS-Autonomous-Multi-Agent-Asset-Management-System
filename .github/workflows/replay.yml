@@ -17,7 +17,7 @@ jobs:
       - name: Offline stress replay
         run: |
           mkdir -p artifacts/stress
-          docker run --rm --network none -v "$PWD/artifacts/stress:/app/artifacts" portfolio-os:local --scenario stress
+          docker run --rm --network none -v "$PWD/artifacts/stress:/app/artifacts" portfolio-os:local --scenario stress --strict-compliance
       - name: Check coverage and policy results
         run: |
           python3 - <<'PY'
@@ -29,8 +29,9 @@ jobs:
               assert (result["accounts"], result["days"], result["account_days"]) == (50, 504, 25_200)
               assert result["allowed_orders"] > 0 and result["invariant_failures"] == 0
               assert result["elapsed_seconds"] < 30
-              if folder.name == "artifacts":
-                  assert result["passive_exception_account_days"] == 0
-              else:
+              assert result["policy_exception_account_days"] == 0
+              assert result["passive_exception_account_days"] == 0
+              assert result["funding_deficit_account_days"] == 0
+              if folder.name == "stress":
                   assert result["denied_orders"] > 0
           PY

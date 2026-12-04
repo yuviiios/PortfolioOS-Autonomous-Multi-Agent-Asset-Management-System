@@ -45,6 +45,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--days", type=int, default=504)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--scenario", choices=["base", "stress"], default="base")
+    parser.add_argument("--strict-compliance", action="store_true",
+                        help="exit nonzero on any end-of-day policy exception")
     parser.add_argument("--fail-on-passive-exceptions", action="store_true")
     args = parser.parse_args(argv)
     if args.accounts < 1:
@@ -79,7 +81,11 @@ def main(argv: list[str] | None = None) -> int:
                        "invariant_failures", "policy_exception_account_days",
                        "passive_exception_account_days", "funding_deficit_account_days",
                        "elapsed_seconds", "tick_latency_ms", "audit_sha256")}, sort_keys=True))
-    return 2 if args.fail_on_passive_exceptions and report["passive_exception_account_days"] else 0
+    if args.strict_compliance and report["policy_exception_account_days"]:
+        return 2
+    if args.fail_on_passive_exceptions and report["passive_exception_account_days"]:
+        return 2
+    return 0
 
 
 if __name__ == "__main__":

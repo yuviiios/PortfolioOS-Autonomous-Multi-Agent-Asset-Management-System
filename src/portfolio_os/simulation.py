@@ -9,8 +9,8 @@ from pathlib import Path
 from time import perf_counter
 
 from .domain import Account, Asset, Order, Policy, Tick
-from .execution import apply, exposures
-from .pove import eligible, mandate_rows, market_view, optimize, violations
+from .execution import apply, assess, exposures
+from .pove import eligible, mandate_rows, market_view, optimize, rating_exit_groups, violations
 
 
 class Audit:
@@ -35,7 +35,8 @@ def _advanced_orders(account, day, prices, assets, limits, rows, view, index, pr
     drift = max((abs(current.get(t, 0) - previous.get(t, 0)) for t in view.tickers), default=0)
     if index != 1 and index % policy.rebalance_days and not issues and drift <= policy.drift_trigger:
         return [], "no_rebalance", previous
-    targets, status = optimize(account, prices, limits, rows, view, repair=bool(issues))
+    targets, status = optimize(account, prices, limits, rows, view, repair=bool(issues),
+                               exit_groups=rating_exit_groups(assets, policy))
     if targets is None:
         # Repair priorities: unload newly restricted holdings, then try other
         # moves that reduce an existing deficit. The gate still vetoes any worsening.
@@ -60,6 +61,52 @@ def _advanced_orders(account, day, prices, assets, limits, rows, view, index, pr
                                    ticker, quantity if delta > 0 else -quantity))
     return sorted(proposals, key=lambda order: (
         order.quantity > 0, eligible(assets[order.ticker], policy), order.ticker)), status, targets
+
+
+def _floor_repair_orders(account, day, prices, assets, limits, remaining_volume, rows, view):
+    """Find whole units to close a lower-bound deficit left by the primary rebalance."""
+    policy = account.policy
+    for rule in ("aaa_floor", "ig_floor", "yield_floor"):
+        if rule not in rows:
+            continue
+        weights, _ = rows[rule]
+        candidates = sorted((t for t, coefficient in weights.items()
+                             if coefficient < 0 and eligible(assets[t], policy)),
+                            key=lambda t: (-weights[t], prices[t], t))
+        for ticker in candidates:
+            nav = account.nav(prices)
+            deficit = violations(account.holdings, account.cash_cents, nav,
+                                 prices, policy, rows, view).get(rule, 0)
+            if not deficit:
+                break
+            volume = min(limits[ticker], remaining_volume[ticker])
+            if not volume:
+                continue
+            quantity = min(volume, math.ceil(deficit * nav / (-weights[ticker] * prices[ticker])))
+            tick = Tick(day, ticker, prices[ticker], volume)
+            order = Order(f"{policy.account_id}:{day}:{ticker}:repair:{rule}", policy.account_id,
+                          day, ticker, quantity)
+            if assess(account, order, tick, prices, assets, rows=rows, view=view).allowed:
+                yield order
+            elif quantity > 1:
+                # A valid single unit can still improve the floor if cash or
+                # another mandate prevents the full correction.
+                order = replace(order, quantity=1)
+                if assess(account, order, tick, prices, assets, rows=rows, view=view).allowed:
+                    yield order
+
+
+def _execute_order(account, order, volume, prices, assets, rows, view, status, audit):
+    tick = Tick(order.day, order.ticker, prices[order.ticker], volume)
+    decision = apply(account, order, tick, prices, assets, rows=rows, view=view)
+    audit.append({"event": "order", "day": order.day.isoformat(), "account": order.account_id,
+                  "policy_version": account.policy.version, "order_id": order.order_id,
+                  "ticker": order.ticker, "quantity": order.quantity,
+                  "allowed": decision.allowed, "reason": decision.reason,
+                  "fee_cents": decision.fee_cents, "slippage_cents": decision.slippage_cents,
+                  "postings": decision.postings, "optimizer_status": status,
+                  "signal": view.regime if view else "static"})
+    return decision.allowed
 
 
 def _metrics(account: Account) -> dict:
@@ -192,8 +239,10 @@ def simulate(assets: dict[str, Asset], policies: list[Policy],
                     rows_cache[key] = mandate_rows(last_rating, policy)
                 rows = rows_cache[key]
                 if view:
+                    # The first tick supplies executable volume. After that,
+                    # historical ADV also limits participation.
                     limits = {t: min(remaining_volume[t], math.floor(policy.adv_fraction *
-                              view.adv.get(t, 0))) for t in view.tickers}
+                              view.adv.get(t, ticks[t].volume))) for t in view.tickers}
                     orders, status, targets = _advanced_orders(account, day, prices, last_rating,
                         limits, rows, view, index, target_cache.get(account_id, {}))
                     target_cache[account_id] = targets
@@ -206,35 +255,41 @@ def simulate(assets: dict[str, Asset], policies: list[Policy],
                         qty = min(abs(order.quantity), budget // prices[order.ticker])
                         if qty:
                             order = replace(order, quantity=qty if order.quantity > 0 else -qty)
-                    market_tick = ticks[order.ticker]
-                    available_tick = Tick(day, order.ticker, market_tick.price_cents,
-                                          min(remaining_volume[order.ticker], limits[order.ticker])
-                                          if view else remaining_volume[order.ticker])
-                    decision = apply(account, order, available_tick, prices, last_rating, rows=rows, view=view)
-                    allowed += decision.allowed
-                    denied += not decision.allowed
-                    if decision.allowed:
+                    volume = remaining_volume[order.ticker]
+                    if view:
+                        volume = min(volume, limits[order.ticker])
+                    filled = _execute_order(account, order, volume, prices, last_rating,
+                                            rows, view, status, audit)
+                    allowed += filled
+                    denied += not filled
+                    if filled:
                         remaining_volume[order.ticker] -= abs(order.quantity)
-                    event = {"event": "order", "day": day.isoformat(), "account": account_id,
-                             "policy_version": account.policy.version, "order_id": order.order_id,
-                             "ticker": order.ticker, "quantity": order.quantity,
-                             "allowed": decision.allowed, "reason": decision.reason,
-                             "fee_cents": decision.fee_cents,
-                             "slippage_cents": decision.slippage_cents, "postings": decision.postings,
-                             "optimizer_status": status, "signal": view.regime if view else "static"}
-                    audit.append(event)
+                        if view:
+                            limits[order.ticker] -= abs(order.quantity)
                 end_nav = account.nav(prices)
+                exceptions = violations(account.holdings, account.cash_cents, end_nav, prices,
+                                        policy, rows, view)
+                if view and {"aaa_floor", "ig_floor", "yield_floor"}.intersection(exceptions):
+                    for order in _floor_repair_orders(account, day, prices, last_rating, limits,
+                                                      remaining_volume, rows, view):
+                        volume = min(remaining_volume[order.ticker], limits[order.ticker])
+                        if not _execute_order(account, order, volume, prices, last_rating, rows,
+                                              view, "whole_unit_floor_repair", audit):
+                            raise RuntimeError("prechecked floor repair was unexpectedly denied")
+                        allowed += 1
+                        remaining_volume[order.ticker] -= order.quantity
+                        limits[order.ticker] -= order.quantity
+                    end_nav = account.nav(prices)
+                    exceptions = violations(account.holdings, account.cash_cents, end_nav, prices,
+                                            policy, rows, view)
                 account.returns.append(end_nav / account.last_nav_cents - 1)
                 account.last_nav_cents = end_nav
                 account.max_drawdown_seen = min(account.max_drawdown_seen,
                                                 end_nav / account.peak_nav_cents - 1)
                 if account.cash_cents < 0:
                     raise RuntimeError("negative cash invariant failed")
-                exceptions = violations(account.holdings, account.cash_cents, end_nav, prices,
-                                        policy, rows, view)
                 if exceptions:
-                    # ADV is unavailable in the first session, so funding waits for day two.
-                    funding = advanced and index == 0 and all(
+                    funding = index == 0 and all(
                         name in {"aaa_floor", "ig_floor", "yield_floor"} for name in exceptions)
                     exception_events += 1
                     initial_floor_events += int(funding)
@@ -282,7 +337,7 @@ def simulate(assets: dict[str, Asset], policies: list[Policy],
                   "funding_deficit_account_days": initial_floor_events,
                   "audit_chain_head": audit.head,
                   "audit_sha256": report["audit_sha256"],
-                  "status": "pass" if strict_exception_events == 0 else "exceptions"}
+                  "status": "pass" if exception_events == 0 else "exceptions"}
     (output / "compliance.json").write_text(json.dumps(compliance, sort_keys=True, indent=2),
                                              encoding="utf-8")
     (output / "summary.json").write_text(json.dumps(report, sort_keys=True, indent=2), encoding="utf-8")
